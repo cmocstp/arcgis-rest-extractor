@@ -2,6 +2,14 @@ import arcpy
 import requests
 import json
 import os
+import tempfile
+import time
+
+# Maximum features requested per batch; automatically reduced to service limits.
+BATCH_SIZE = 1000
+REQUEST_TIMEOUT = (15, 120)
+MAX_ATTEMPTS = 3
+OUTPUT_WKID = 2278  # Preserves the original output coordinate system.
 
 #    print("Created by Christopher Pickett - 10-20-2025")
 #    print("For any errors, go to https://github.com/cpickett101/arcgis-rest-extractor")   
@@ -86,80 +94,162 @@ def get_layer_geometry_type(service_url, layer_id):
         return None
 
 
-def extract_layer_data(service_url, layer_id, output_fc):
-    """
-    Extract data from a specific layer in the ArcGIS REST service
-    """
-    
-    # Get layer metadata first
-    layer_url = f"{service_url}/{layer_id}"
-    
-    try:
-        metadata_response = requests.get(f"{layer_url}?f=json", timeout=10)
-        metadata_response.raise_for_status()
-        layer_info = metadata_response.json()
-    except Exception as e:
-        print(f"  ✗ Error getting layer metadata: {e}")
-        return False
-    
-    geometry_type = layer_info.get('geometryType', 'esriGeometryPolygon')
-    
-    # Construct query URL
-    query_url = f"{layer_url}/query"
-    
-    # Parameters for the query
+def request_json(session, url, params=None, post=False):
+    """Read ArcGIS JSON, retrying transient network/server failures."""
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            if post:
+                response = session.post(url, data=params, timeout=REQUEST_TIMEOUT)
+            else:
+                response = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+            data = response.json()
+            if 'error' in data:
+                error = data['error']
+                message = "{}: {} {}".format(
+                    error.get('code', ''), error.get('message', 'ArcGIS error'),
+                    '; '.join(error.get('details') or []))
+                if error.get('code') in (429, 500, 502, 503, 504):
+                    raise requests.exceptions.RequestException(message)
+                raise RuntimeError(message)
+            return data
+        except (requests.exceptions.RequestException, ValueError) as exc:
+            if attempt == MAX_ATTEMPTS - 1:
+                raise
+            print(f"  Request failed; retrying ({attempt + 2}/{MAX_ATTEMPTS}): {exc}")
+            time.sleep(2 ** attempt)
+
+
+def fetch_feature_batches(session, query_url, object_ids, oid_field):
+    """Yield complete batches; split truncated responses instead of losing rows."""
     params = {
-        'where': '1=1',
-        'outFields': '*',
-        'returnGeometry': 'true',
-        'f': 'json',
-        'outSR': '2278'
+        'objectIds': ','.join(map(str, object_ids)),
+        'outFields': '*', 'returnGeometry': 'true',
+        'f': 'json', 'outSR': str(OUTPUT_WKID)
     }
-    
+    data = request_json(session, query_url, params, post=True)
+    features = data.get('features')
+    if not isinstance(features, list):
+        raise RuntimeError('Query response did not contain a feature list.')
+    returned_ids = [feature.get('attributes', {}).get(oid_field)
+                    for feature in features]
+    expected = set(object_ids)
+    if any(oid not in expected for oid in returned_ids):
+        raise RuntimeError('Server returned missing or unexpected object IDs.')
+    if len(returned_ids) != len(set(returned_ids)):
+        raise RuntimeError('Server returned duplicate object IDs.')
+    if set(returned_ids) != expected:
+        if len(object_ids) == 1:
+            raise RuntimeError(
+                f'Feature {object_ids[0]} was not returned. The source may have '
+                'changed during extraction; rerun to obtain a complete export.')
+        midpoint = len(object_ids) // 2
+        # Discard this incomplete response and retry both smaller groups.
+        yield from fetch_feature_batches(
+            session, query_url, object_ids[:midpoint], oid_field)
+        yield from fetch_feature_batches(
+            session, query_url, object_ids[midpoint:], oid_field)
+        return
+    yield data
+
+
+def extract_layer_data(service_url, layer_id, output_fc):
+    """Download every ID in a layer, then convert one complete Esri JSON file.
+
+    IDs are captured at the start. Geometry batches are streamed to disk rather
+    than retained in memory. A changing source is not a transactional snapshot.
+    No final output is written until every captured ID has been downloaded.
+    """
+    layer_url = f"{service_url}/{layer_id}"
+    temp_json = None
+    staging_fc = None
     try:
-        print(f"  Querying layer {layer_id}...")
-        response = requests.get(query_url, params=params, timeout=30)
-        response.raise_for_status()
-        
-        data = response.json()
-        
-        # Check for errors in response
-        if 'error' in data:
-            print(f"  ✗ Error from server: {data['error'].get('message', 'Unknown error')}")
-            return False
-        
-        # Check if we have features
-        if 'features' not in data or len(data['features']) == 0:
-            print(f"  ⚠ No features found in layer {layer_id}")
-            return False
-        
-        # Save JSON to temporary file
-        temp_json = os.path.join(arcpy.env.scratchFolder, f"temp_layer_{layer_id}.json")
-        with open(temp_json, 'w') as f:
-            json.dump(data, f)
-        
-        # Convert JSON to features
-        arcpy.conversion.JSONToFeatures(temp_json, output_fc)
-        
-        # Get feature count
-        count = int(arcpy.management.GetCount(output_fc)[0])
-        print(f"  ✓ Successfully extracted {count} features")
-        print(f"  ✓ Geometry type: {geometry_type}")
-        
-        # Clean up temp file
-        if os.path.exists(temp_json):
-            os.remove(temp_json)
-        
+        with requests.Session() as session:
+            layer_info = request_json(session, layer_url, {'f': 'json'})
+            geometry_type = layer_info.get('geometryType')
+            if not geometry_type:
+                print(f"  Skipping layer {layer_id}: not a spatial feature layer.")
+                return False
+            query_url = f"{layer_url}/query"
+            print(f"  Retrieving all object IDs for layer {layer_id}...")
+            id_data = request_json(session, query_url, {
+                'where': '1=1', 'returnIdsOnly': 'true', 'f': 'json'
+            }, post=True)
+            if not isinstance(id_data.get('objectIds'), list):
+                raise RuntimeError('Service did not return an object ID list.')
+            if id_data.get('exceededTransferLimit'):
+                raise RuntimeError('Service truncated the object ID list; cannot verify completeness.')
+            object_ids = sorted(set(id_data['objectIds']))
+            total = len(object_ids)
+            oid_field = (id_data.get('objectIdFieldName')
+                         or layer_info.get('objectIdField')
+                         or next((field['name'] for field in layer_info.get('fields', [])
+                                  if field.get('type') == 'esriFieldTypeOID'), None))
+            if not oid_field:
+                raise RuntimeError('Cannot identify the object ID field.')
+            if total == 0:
+                print(f"  No features found in layer {layer_id}.")
+                return False
+            service_limit = int(layer_info.get('maxRecordCount') or BATCH_SIZE)
+            batch_size = max(1, min(BATCH_SIZE, service_limit))
+            print(f"  Found {total:,} features; downloading up to {batch_size:,} per request.")
+            completed = 0
+            with tempfile.NamedTemporaryFile(
+                    mode='w', encoding='utf-8', suffix='.json',
+                    prefix=f'rest_layer_{layer_id}_',
+                    dir=arcpy.env.scratchFolder, delete=False) as stream:
+                temp_json = stream.name
+                for start in range(0, total, batch_size):
+                    for data in fetch_feature_batches(
+                            session, query_url,
+                            object_ids[start:start + batch_size], oid_field):
+                        if completed == 0:
+                            header = {key: value for key, value in data.items()
+                                      if key not in ('features', 'exceededTransferLimit')}
+                            header.setdefault('geometryType', geometry_type)
+                            header.setdefault('fields', layer_info['fields'])
+                            header.setdefault('spatialReference', {'wkid': OUTPUT_WKID})
+                            stream.write(json.dumps(header, ensure_ascii=False)[:-1])
+                            stream.write(', "features": [')
+                        for feature in data['features']:
+                            if completed:
+                                stream.write(',')
+                            json.dump(feature, stream, ensure_ascii=False)
+                            completed += 1
+                        print(f"  Downloaded {completed:,} / {total:,} features ({completed / total:.1%})")
+                stream.write(']}')
+            if completed != total:
+                raise RuntimeError(f'Download count mismatch: {completed:,} / {total:,}.')
+
+        # Stage conversion so a failed/incomplete conversion cannot replace output.
+        staging_fc = arcpy.CreateUniqueName('rest_extract_stage', os.path.dirname(output_fc))
+        print('  Converting complete download to a feature class...')
+        arcpy.conversion.JSONToFeatures(temp_json, staging_fc)
+        count = int(arcpy.management.GetCount(staging_fc)[0])
+        if count != total:
+            raise RuntimeError(f'Output count mismatch: {count:,} / {total:,}.')
+        arcpy.management.CopyFeatures(staging_fc, output_fc)
+        final_count = int(arcpy.management.GetCount(output_fc)[0])
+        if final_count != total:
+            raise RuntimeError(f'Final output count mismatch: {final_count:,} / {total:,}.')
+        print(f"  Successfully extracted and verified {final_count:,} / {total:,} features")
+        print(f"  Geometry type: {geometry_type}")
         return True
-        
-    except requests.exceptions.RequestException as e:
-        print(f"  ✗ Error querying layer: {e}")
+    except Exception as exc:
+        print(f"  Extraction failed for layer {layer_id}: {exc}")
         return False
-    except Exception as e:
-        print(f"  ✗ Error processing layer: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
+    finally:
+        if temp_json and os.path.exists(temp_json):
+            try:
+                os.remove(temp_json)
+            except OSError:
+                pass
+        if staging_fc:
+            try:
+                if arcpy.Exists(staging_fc):
+                    arcpy.management.Delete(staging_fc)
+            except Exception:
+                print(f"  Could not remove temporary feature class: {staging_fc}")
 
 
 def extract_all_layers(service_url, output_gdb, layer_ids=None):
