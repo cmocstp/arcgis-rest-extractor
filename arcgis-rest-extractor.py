@@ -16,7 +16,7 @@ Goals
 2. FeatureServer support
 3. Display available layers
 4. prompt user for any invalid layer id correction
-5. Allowing the changing of service URLs and output directories to be an in-session feature
+5. Implement in-session change of service URLs and output directories
 6. Configurable SQL filtering, batch size
 7. Allow user to skip or use unique names for feature classes..?
 
@@ -42,6 +42,21 @@ OUTPUT_WKID = None # Having this set to None means the script will depend on the
 WHERE_CLAUSE = "1=1"
 EXISTING_OUTPUT = "unique" # Options: unique, skip
 
+GEOMETRY_TYPES = {"esriGeometryPoint", "esriGeometryMultipoint",
+                  "esriGeometryPolyline", "esriGeometryPolygon"}
+
+def normalize_url(value):
+    "Enter an ArcGIS REST MapServer or FeatureServer URL."
+    parts = 
+    urlsplit(value.strip())
+
+
+
+
+
+
+
+"""
 #    print("Created by Christopher Pickett - 10-20-2025")
 #    print("For any errors, go to https://github.com/cpickett101/arcgis-rest-extractor")   
 
@@ -417,3 +432,4 @@ def main():
 # Run the script
 if __name__ == "__main__":
     main()
+"""
