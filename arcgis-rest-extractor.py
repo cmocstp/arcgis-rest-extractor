@@ -1,15 +1,29 @@
+"""ArcGIS REST Services Extractor.
+Based on Christopher Picket's arcgis-rest-extractor (2025): https://github.com/cpickett101/arcgis-rest-extractor
+Modified to support native coordinate systems and changes to extraction settings during an active session, with a couple of QoL additions thrown in as well.
+
+CMO - City of St. Paul (2026)
+"""
+
 import arcpy
 import requests
 import json
 import os
 import tempfile
 import time
+import re
+from urllib.parse import urlsplit, urlunsplit
 
-# Maximum features requested per batch; automatically reduced to service limits.
+
+# Default settings
+SERVICE_URL = "" # e.g. /services/Roads/MapServer
+OUTPUT_GDB = "" # Roads.gdb
 BATCH_SIZE = 1000
-REQUEST_TIMEOUT = (15, 120)
+REQUEST_TIMEOUT = (15, 120) # Connect and read (in seconds)
 MAX_ATTEMPTS = 3
-OUTPUT_WKID = 2278  # Preserves the original output coordinate system.
+OUTPUT_WKID = None # Using layer CRS. Set a WKID here to reproject to something else automatically
+WHERE_CLAUSE = "1=1"
+EXISTING_OUTPUT = "unique" # Options: unique, skip
 
 #    print("Created by Christopher Pickett - 10-20-2025")
 #    print("For any errors, go to https://github.com/cpickett101/arcgis-rest-extractor")   
