@@ -1,8 +1,25 @@
-"""ArcGIS REST Services Extractor.
+"""
+
+ArcGIS REST Services Extractor
+
 Based on Christopher Picket's arcgis-rest-extractor (2025): https://github.com/cpickett101/arcgis-rest-extractor
 Modified to support native coordinate systems and changes to extraction settings during an active session, with a couple of QoL additions thrown in as well.
 
 CMO - City of St. Paul (2026)
+
+"""
+
+"""
+Goals
+
+1. native crs support and crs verification
+2. FeatureServer support
+3. Display available layers
+4. prompt user for any invalid layer id correction
+5. Allowing the changing of service URLs and output directories to be an in-session feature
+6. Configurable SQL filtering, batch size
+7. Allow user to skip or use unique names for feature classes..?
+
 """
 
 import arcpy
@@ -17,11 +34,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 # Default settings
 SERVICE_URL = "" # e.g. /services/Roads/MapServer
-OUTPUT_GDB = "" # Roads.gdb
+OUTPUT_GDB = "" # e.g. Roads.gdb
 BATCH_SIZE = 1000
 REQUEST_TIMEOUT = (15, 120) # Connect and read (in seconds)
 MAX_ATTEMPTS = 3
-OUTPUT_WKID = None # Using layer CRS. Set a WKID here to reproject to something else automatically
+OUTPUT_WKID = None # Having this set to None means the script will depend on the native CRS of a layer or collection of layers. Set a WKID here to reproject to something else automatically
 WHERE_CLAUSE = "1=1"
 EXISTING_OUTPUT = "unique" # Options: unique, skip
 
