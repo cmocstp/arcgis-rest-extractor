@@ -28,19 +28,26 @@ import json
 import os
 import tempfile
 import time
-import re
-from urllib.parse import urlsplit, urlunsplit
-
+# import re
+# from urllib.parse import urlsplit, urlunsplit
+# DONT NEED 'EM
 
 # Default settings
-SERVICE_URL = "" # e.g. /services/Roads/MapServer
-OUTPUT_GDB = "" # e.g. Roads.gdb
 BATCH_SIZE = 1000
 REQUEST_TIMEOUT = (15, 120) # Connect and read (in seconds)
 MAX_ATTEMPTS = 3
 OUTPUT_WKID = None # Having this set to None means the script will depend on the native CRS of a layer or collection of layers. Set a WKID here to reproject to something else automatically
 WHERE_CLAUSE = "1=1"
-EXISTING_OUTPUT = "unique" # Options: unique, skip
+EXISTING_OUTPUT = "unique" # Unique or skip
+
+def get_user_inputs(service_url="", output_gdb="", layer_ids=None,
+                    where=WHERE_CLAUSE, batch_size=BATCH_SIZE,
+                    existing=EXISTING_OUTPUT)
+
+""" # Default settings
+SERVICE_URL = "" # e.g. /services/Roads/MapServer
+OUTPUT_GDB = "" # e.g. Roads.gdb
+
 
 GEOMETRY_TYPES = {"esriGeometryPoint", "esriGeometryMultipoint",
                   "esriGeometryPolyline", "esriGeometryPolygon"}
@@ -48,7 +55,7 @@ GEOMETRY_TYPES = {"esriGeometryPoint", "esriGeometryMultipoint",
 def normalize_url(value):
     "Enter an ArcGIS REST MapServer or FeatureServer URL."
     parts = 
-    urlsplit(value.strip())
+    urlsplit(value.strip())"""
 
 
 
