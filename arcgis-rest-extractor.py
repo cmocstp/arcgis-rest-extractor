@@ -2,7 +2,7 @@
 
 ArcGIS REST Services Extractor
 
-Based on Christopher Picket's arcgis-rest-extractor (2025): https://github.com/cpickett101/arcgis-rest-extractor
+Based on Christopher Pickett's arcgis-rest-extractor (2025): https://github.com/cpickett101/arcgis-rest-extractor
 Modified to support native coordinate systems and changes to extraction settings during an active session, with a couple of QoL additions thrown in as well.
 
 CMO - City of St. Paul (2026)
@@ -42,76 +42,96 @@ EXISTING_OUTPUT = "unique" # Unique or skip
 
 def get_user_inputs(service_url="", output_gdb="", layer_ids=None,
                     where=WHERE_CLAUSE, batch_size=BATCH_SIZE,
-                    existing=EXISTING_OUTPUT)
-
-""" # Default settings
-SERVICE_URL = "" # e.g. /services/Roads/MapServer
-OUTPUT_GDB = "" # e.g. Roads.gdb
-
-
-GEOMETRY_TYPES = {"esriGeometryPoint", "esriGeometryMultipoint",
-                  "esriGeometryPolyline", "esriGeometryPolygon"}
-
-def normalize_url(value):
-    "Enter an ArcGIS REST MapServer or FeatureServer URL."
-    parts = 
-    urlsplit(value.strip())"""
-
-
-
-
-
-
-
-"""
-#    print("Created by Christopher Pickett - 10-20-2025")
-#    print("For any errors, go to https://github.com/cpickett101/arcgis-rest-extractor")   
-
-def get_user_inputs():
+                    existing=EXISTING_OUTPUT):
     """
     Get user inputs for service URL and output location
     """
-    print("=" * 70)
-    print("ArcGIS REST Service Data Extractor")
-    print("Created by Christopher Pickett - 10-20-2025")
-    print("For any errors, go to https://github.com/cpickett101/arcgis-rest-extractor")   
-    print("=" * 70)
-    
-    # Get Service URL
-    print("\nEnter the ArcGIS REST MapServer URL:")
+    # Get service url
+    print("\nEnter the ArcGIS REST MapServer or FeatureServer URL:")
     print("Example: https://server/arcgis/rest/services/Folder/ServiceName/MapServer")
-    service_url = input("Service URL: ").strip()
-    
-    # Remove trailing slash if present
-    if service_url.endswith('/'):
-        service_url = service_url[:-1]
-    
-    # Get Output Geodatabase path
+    previous_url = service_url
+    while True:
+        service_url = (input(f"Service URL [{service_url}]: ").strip() or service_url)
+        service_url = service_url.split('?', 1)[0].rstrip('/')
+        service_info = verify_service_url(service_url)
+        if service_info is not None:
+            break
+        if service_url != previous_url:
+            layer_ids = None
+
+    # Get output geodatabase path
     print("\nEnter the output file geodatabase path:")
     print("Example: C:\\GIS_Data\\MyData.gdb")
-    output_gdb = input("Output GDB: ").strip()
-    
-    # Remove quotes if user copied path with quotes
-    output_gdb = output_gdb.strip('"').strip("'")
-    
+    while True:
+        path = input(f"Output GDB [{output_gdb}]: ").strip() or output_gdb
+        # Remove quotes if user copied path with quotes
+        path = path.strip('"').strip("'").strip()
+        if path and os.path.normpath(path).lower().endswith('.gdb'):
+            output_gdb = os.path.abspath(path)
+            if not os.path.exists(output_gdb) or arcpy.Exists(output_gdb):
+                break
+        print("Enter a valid file geodatabase path ending in .gdb.")
+
+    # Display available layers
+    layers = get_layers(service_info)
+    valid_ids = {layer['id'] for layer in layers}
+    print("\nAvailable layers:")
+    for layer in layers:
+        print(f"  {layer['id']}: {layer['name']}")
+
     # Ask if user wants to extract all layers or specific ones
     print("\nDo you want to extract:")
     print("1. All layers")
     print("2. Specific layer(s) by ID")
-    choice = input("Enter choice (1 or 2): ").strip()
-    
-    layer_ids = None
-    if choice == '2':
-        print("\nEnter layer ID(s) to extract (comma-separated):")
-        print("Example: 0,5,10 or just 22")
-        layer_input = input("Layer ID(s): ").strip()
-        try:
-            layer_ids = [int(x.strip()) for x in layer_input.split(',')]
-        except ValueError:
-            print("Invalid layer IDs. Extracting all layers instead.")
+    default = '2' if layer_ids is not None else '1'
+    while True:
+        choice = input(f"Enter choice (1 or 2) [{default}]: ").strip() or default
+        if choice == '1':
             layer_ids = None
-    
-    return service_url, output_gdb, layer_ids
+            break
+        if choice == '2':
+            print("\nEnter layer ID(s) to extract (comma-separated):")
+            print("Example: 0,5,10 or just 22")
+            previous = ','.join(map(str, layer_ids or []))
+            while True:
+                layer_input = input(f"Layer ID(s) [{previous}]: ").strip() or previous
+                try:
+                    selected = list(dict.fromkeys(int(x.strip()) for x in layer_input.split(',')))
+                    invalid = set(selected) - valid_ids
+                    if invalid:
+                        print(f"Invalid layer IDs: {', '.join(map(str, sorted(invalid)))}")
+                        continue
+                    layer_ids = selected
+                    break
+                except ValueError:
+                    print("Invalid layer IDs. Enter integers separated by commas.")
+            break
+        print("Enter 1 or 2.")
+
+    where = input(f"SQL WHERE clause [{where}]: ").strip() or where # Finally
+    while True:
+        value = input(f"Batch size [{batch_size}]: ").strip()
+        try:
+            size = int(value) if value else batch_size
+            if size > 0:
+                batch_size = size
+                break
+        except ValueError:
+            pass
+        print("Enter a positive integer.")
+    while True:
+        choice = input(f"Existing feature classes (skip/unique) [{existing}]: ").strip().lower() or existing
+        if choice in ('skip', 'unique'):
+            existing = choice
+            break
+        print("Enter skip or unique.")
+    return service_url, output_gdb, layer_ids, where, batch_size, existing, service_info
+
+
+def get_layers(service_info):
+    """Exclude group layers and non-feature layers listed by the service."""
+    return [layer for layer in service_info.get('layers', [])
+            if not layer.get('subLayerIds') and layer.get('type') in (None, 'Feature Layer')]
 
 
 def verify_service_url(service_url):
@@ -119,36 +139,21 @@ def verify_service_url(service_url):
     Verify that the service URL is accessible
     """
     try:
+        if not service_url.startswith(('http://', 'https://')) or not service_url.lower().endswith(('/mapserver', '/featureserver')):
+            raise ValueError('Enter a MapServer or FeatureServer service URL (without a layer ID).')
         print(f"\nVerifying service URL: {service_url}")
-        response = requests.get(f"{service_url}?f=json", timeout=10)
-        response.raise_for_status()
-        service_info = response.json()
-        
-        print(f"✓ Service accessible: {service_info.get('mapName', 'Unknown')}")
-        return True
-    except requests.exceptions.RequestException as e:
-        print(f"✗ Error accessing service: {e}")
-        return False
+        service_info = request_json(requests, service_url, {'f': 'json'})
+        if not get_layers(service_info):
+            raise ValueError('No feature layers found in this service.')
+        print(f"✓ Service accessible: {service_info.get('mapName') or service_url.split('/')[-2]}")
+        return service_info
     except Exception as e:
         print(f"✗ Error verifying service: {e}")
-        return False
-
-
-def get_layer_geometry_type(service_url, layer_id):
-    """Get the geometry type for a specific layer"""
-    try:
-        layer_url = f"{service_url}/{layer_id}?f=json"
-        response = requests.get(layer_url, timeout=10)
-        response.raise_for_status()
-        layer_info = response.json()
-        return layer_info.get('geometryType', None)
-    except Exception as e:
-        print(f"Error getting geometry type for layer {layer_id}: {e}")
         return None
 
 
 def request_json(session, url, params=None, post=False):
-    """Read ArcGIS JSON, retrying transient network/server failures."""
+    """Read ArcGIS JSON, retrying transient network/server failures..."""
     for attempt in range(MAX_ATTEMPTS):
         try:
             if post:
@@ -161,7 +166,7 @@ def request_json(session, url, params=None, post=False):
                 error = data['error']
                 message = "{}: {} {}".format(
                     error.get('code', ''), error.get('message', 'ArcGIS error'),
-                    '; '.join(error.get('details') or []))
+                    '. '.join(error.get('details') or []))
                 if error.get('code') in (429, 500, 502, 503, 504):
                     raise requests.exceptions.RequestException(message)
                 raise RuntimeError(message)
@@ -169,17 +174,35 @@ def request_json(session, url, params=None, post=False):
         except (requests.exceptions.RequestException, ValueError) as exc:
             if attempt == MAX_ATTEMPTS - 1:
                 raise
-            print(f"  Request failed; retrying ({attempt + 2}/{MAX_ATTEMPTS}): {exc}")
+            print(f"  Request failed. Retrying ({attempt + 2}/{MAX_ATTEMPTS}): {exc}")
             time.sleep(2 ** attempt)
 
 
-def fetch_feature_batches(session, query_url, object_ids, oid_field):
-    """Yield complete batches; split truncated responses instead of losing rows."""
+def spatial_reference(sr):
+    """Convert REST spatial reference JSON to an ArcPy spatial reference."""
+    if sr.get('wkt2') or sr.get('wkt'):
+        result = arcpy.SpatialReference(text=sr.get('wkt2') or sr['wkt'])
+    elif sr.get('latestWkid') or sr.get('wkid'):
+        wkid = sr.get('latestWkid') or sr['wkid']
+        vcs = sr.get('latestVcsWkid') or sr.get('vcsWkid')
+        result = arcpy.SpatialReference(wkid, vcs) if vcs else arcpy.SpatialReference(wkid)
+    else:
+        raise RuntimeError('No usable spatial reference returned by the service.')
+    if result.name == 'Unknown':
+        raise RuntimeError('Unknown spatial reference.')
+    return result
+
+
+def fetch_feature_batches(session, query_url, object_ids, oid_field, out_sr=None):
+    """Yield complete batches. Split truncated responses instead of losing rows."""
     params = {
         'objectIds': ','.join(map(str, object_ids)),
         'outFields': '*', 'returnGeometry': 'true',
-        'f': 'json', 'outSR': str(OUTPUT_WKID)
+        'returnZ': 'true', 'returnM': 'true',
+        'f': 'json'
     }
+    if out_sr:
+        params['outSR'] = json.dumps(out_sr)
     data = request_json(session, query_url, params, post=True)
     features = data.get('features')
     if not isinstance(features, list):
@@ -195,18 +218,18 @@ def fetch_feature_batches(session, query_url, object_ids, oid_field):
         if len(object_ids) == 1:
             raise RuntimeError(
                 f'Feature {object_ids[0]} was not returned. The source may have '
-                'changed during extraction; rerun to obtain a complete export.')
+                'changed during extraction. Rerun to obtain a complete export.')
         midpoint = len(object_ids) // 2
-        # Discard this incomplete response and retry both smaller groups.
+        # Discarding incomplete response... retrying both smaller groups.
         yield from fetch_feature_batches(
-            session, query_url, object_ids[:midpoint], oid_field)
+            session, query_url, object_ids[:midpoint], oid_field, out_sr)
         yield from fetch_feature_batches(
-            session, query_url, object_ids[midpoint:], oid_field)
+            session, query_url, object_ids[midpoint:], oid_field, out_sr)
         return
     yield data
 
 
-def extract_layer_data(service_url, layer_id, output_fc):
+def extract_layer_data(service_url, layer_id, output_fc, where=WHERE_CLAUSE, batch_size=BATCH_SIZE):
     """Download every ID in a layer, then convert one complete Esri JSON file.
 
     IDs are captured at the start. Geometry batches are streamed to disk rather
@@ -223,15 +246,22 @@ def extract_layer_data(service_url, layer_id, output_fc):
             if not geometry_type:
                 print(f"  Skipping layer {layer_id}: not a spatial feature layer.")
                 return False
+            # Prefer the source CRS over the published map CRS
+            source_sr = (layer_info.get('sourceSpatialReference') or layer_info.get('spatialReference')
+                         or (layer_info.get('extent') or {}).get('spatialReference'))
+            out_sr = {'wkid': OUTPUT_WKID} if OUTPUT_WKID else source_sr
+            expected_sr = spatial_reference(out_sr) if out_sr else None
+            if not OUTPUT_WKID and not layer_info.get('sourceSpatialReference'):
+                print("  Source CRS not advertised. Using the published layer or service CRS.")
             query_url = f"{layer_url}/query"
-            print(f"  Retrieving all object IDs for layer {layer_id}...")
+            print(f"  Retrieving object IDs for layer {layer_id}...")
             id_data = request_json(session, query_url, {
-                'where': '1=1', 'returnIdsOnly': 'true', 'f': 'json'
+                'where': where, 'returnIdsOnly': 'true', 'f': 'json'
             }, post=True)
             if not isinstance(id_data.get('objectIds'), list):
                 raise RuntimeError('Service did not return an object ID list.')
             if id_data.get('exceededTransferLimit'):
-                raise RuntimeError('Service truncated the object ID list; cannot verify completeness.')
+                raise RuntimeError('Service truncated the object ID list. Cannot verify completeness.')
             object_ids = sorted(set(id_data['objectIds']))
             total = len(object_ids)
             oid_field = (id_data.get('objectIdFieldName')
@@ -242,10 +272,10 @@ def extract_layer_data(service_url, layer_id, output_fc):
                 raise RuntimeError('Cannot identify the object ID field.')
             if total == 0:
                 print(f"  No features found in layer {layer_id}.")
-                return False
-            service_limit = int(layer_info.get('maxRecordCount') or BATCH_SIZE)
-            batch_size = max(1, min(BATCH_SIZE, service_limit))
-            print(f"  Found {total:,} features; downloading up to {batch_size:,} per request.")
+                return None
+            service_limit = int(layer_info.get('maxRecordCount') or batch_size)
+            batch_size = max(1, min(batch_size, service_limit))
+            print(f"  Found {total:,} features. Downloading up to {batch_size:,} per request.")
             completed = 0
             with tempfile.NamedTemporaryFile(
                     mode='w', encoding='utf-8', suffix='.json',
@@ -255,13 +285,17 @@ def extract_layer_data(service_url, layer_id, output_fc):
                 for start in range(0, total, batch_size):
                     for data in fetch_feature_batches(
                             session, query_url,
-                            object_ids[start:start + batch_size], oid_field):
+                            object_ids[start:start + batch_size], oid_field, out_sr):
+                        response_sr = spatial_reference(data.get('spatialReference') or {})
+                        if expected_sr is None:
+                            expected_sr = response_sr
+                        if response_sr != expected_sr:
+                            raise RuntimeError(f'CRS mismatch: expected {expected_sr.name}, got {response_sr.name}.')
                         if completed == 0:
                             header = {key: value for key, value in data.items()
                                       if key not in ('features', 'exceededTransferLimit')}
                             header.setdefault('geometryType', geometry_type)
                             header.setdefault('fields', layer_info['fields'])
-                            header.setdefault('spatialReference', {'wkid': OUTPUT_WKID})
                             stream.write(json.dumps(header, ensure_ascii=False)[:-1])
                             stream.write(', "features": [')
                         for feature in data['features']:
@@ -273,18 +307,21 @@ def extract_layer_data(service_url, layer_id, output_fc):
                 stream.write(']}')
             if completed != total:
                 raise RuntimeError(f'Download count mismatch: {completed:,} / {total:,}.')
-
         # Stage conversion so a failed/incomplete conversion cannot replace output.
         staging_fc = arcpy.CreateUniqueName('rest_extract_stage', os.path.dirname(output_fc))
         print('  Converting complete download to a feature class...')
-        arcpy.conversion.JSONToFeatures(temp_json, staging_fc)
-        count = int(arcpy.management.GetCount(staging_fc)[0])
-        if count != total:
-            raise RuntimeError(f'Output count mismatch: {count:,} / {total:,}.')
-        arcpy.management.CopyFeatures(staging_fc, output_fc)
-        final_count = int(arcpy.management.GetCount(output_fc)[0])
-        if final_count != total:
-            raise RuntimeError(f'Final output count mismatch: {final_count:,} / {total:,}.')
+        with arcpy.EnvManager(outputCoordinateSystem=None, extent=None, overwriteOutput=False):
+            arcpy.conversion.JSONToFeatures(temp_json, staging_fc)
+            count = int(arcpy.management.GetCount(staging_fc)[0])
+            if count != total:
+                raise RuntimeError(f'Output count mismatch: {count:,} / {total:,}.')
+            actual_sr = arcpy.Describe(staging_fc).spatialReference
+            if actual_sr != expected_sr:
+                raise RuntimeError(f'Output CRS mismatch: expected {expected_sr.name}, got {actual_sr.name}.')
+            # Rename within the same geodatabase instead of copying the features.
+            arcpy.management.Rename(staging_fc, output_fc, 'FeatureClass')
+        final_count = count
+        print(f"  CRS verified: {actual_sr.name} (WKID: {actual_sr.factoryCode})")
         print(f"  Successfully extracted and verified {final_count:,} / {total:,} features")
         print(f"  Geometry type: {geometry_type}")
         return True
@@ -305,86 +342,100 @@ def extract_layer_data(service_url, layer_id, output_fc):
                 print(f"  Could not remove temporary feature class: {staging_fc}")
 
 
-def extract_all_layers(service_url, output_gdb, layer_ids=None):
+def extract_all_layers(service_url, output_gdb, layer_ids=None, where=WHERE_CLAUSE,
+                       batch_size=BATCH_SIZE, existing=EXISTING_OUTPUT, service_info=None):
     """
-    Extract all layers or specific layers from the map service
+    Extract all layers or specific layers from the service
     """
-    
-    # Get service metadata
-    metadata_url = f"{service_url}?f=json"
-    
+
     try:
-        response = requests.get(metadata_url, timeout=10)
-        response.raise_for_status()
-        service_info = response.json()
-        
+        # Get service metadata if it was not retrieved during setup
+        if service_info is None:
+            service_info = request_json(requests, service_url, {'f': 'json'})
         # Create output geodatabase if it doesn't exist
         if not arcpy.Exists(output_gdb):
             gdb_path = os.path.dirname(output_gdb)
             gdb_name = os.path.basename(output_gdb)
-            
+
             # Create directory if it doesn't exist
             if not os.path.exists(gdb_path):
                 os.makedirs(gdb_path)
                 print(f"Created directory: {gdb_path}")
-            
+                # Pretty sure this should work
+
             arcpy.management.CreateFileGDB(gdb_path, gdb_name)
             print(f"Created geodatabase: {output_gdb}")
         else:
             print(f"Using existing geodatabase: {output_gdb}")
-        
-        # Get layers to extract
-        all_layers = service_info.get('layers', [])
-        
-        if layer_ids:
+
+        # Get layers to extract..
+        all_layers = get_layers(service_info)
+
+        if layer_ids is not None:
             # Filter to only requested layers
             layers = [l for l in all_layers if l['id'] in layer_ids]
             print(f"\nExtracting {len(layers)} specified layer(s) out of {len(all_layers)} total layers")
         else:
             layers = all_layers
             print(f"\nExtracting all {len(layers)} layers")
-        
+
         if not layers:
             print("No layers found to extract!")
             return
-        
-        # Track results
+
+        # track results
         success_count = 0
         fail_count = 0
-        
-        # Extract each layer
+        skipped_count = 0
+        empty_count = 0
+        failed_ids = []
+
+        # extract each layer
         for i, layer in enumerate(layers, 1):
             layer_id = layer['id']
             layer_name = layer['name'].replace(' ', '_').replace('-', '_')
-            
             # Remove special characters that aren't allowed in feature class names
             layer_name = ''.join(c for c in layer_name if c.isalnum() or c == '_')
-            
+
             # Create valid feature class name
-            layer_name = arcpy.ValidateTableName(layer_name, output_gdb)
+            layer_name = arcpy.ValidateTableName(layer_name or f'Layer_{layer_id}', output_gdb)
             output_fc = os.path.join(output_gdb, layer_name)
-            
+            if arcpy.Exists(output_fc) and existing == 'unique':
+                output_fc = arcpy.CreateUniqueName(layer_name, output_gdb)
+
             print(f"\n[{i}/{len(layers)}] {'='*60}")
             print(f"Layer ID: {layer_id}")
             print(f"Layer Name: {layer['name']}")
             print(f"Output: {output_fc}")
-            print(f"{'='*60}")
-            
-            if extract_layer_data(service_url, layer_id, output_fc):
+            print(f"{'='*60}") # <_<
+
+            if arcpy.Exists(output_fc):
+                print("  Skipping existing feature class.")
+                skipped_count += 1
+                continue
+            result = extract_layer_data(service_url, layer_id, output_fc, where, batch_size)
+            if result is True:
                 success_count += 1
+            elif result is None:
+                empty_count += 1
             else:
                 fail_count += 1
-        
+                failed_ids.append(layer_id)
+
         # Summary
         print(f"\n\n{'='*70}")
-        print("EXTRACTION COMPLETE!")
+        print("EXTRACTION COMPLETE!") # YAY!!!
         print(f"{'='*70}")
         print(f"✓ Successfully extracted: {success_count} layer(s)")
         if fail_count > 0:
-            print(f"✗ Failed: {fail_count} layer(s)")
+            print(f"✗ Failed: {fail_count} layer(s). IDs: {', '.join(map(str, failed_ids))}")
+        if empty_count:
+            print(f"No matching features: {empty_count} layer(s)")
+        if skipped_count:
+            print(f"Skipped existing: {skipped_count} layer(s)")
         print(f"📁 Output location: {output_gdb}")
         print(f"{'='*70}")
-        
+
     except Exception as e:
         print(f"\n✗ Error during extraction: {e}")
         import traceback
@@ -396,38 +447,43 @@ def main():
     Main execution function
     """
     try:
-        # Get user inputs
-        service_url, output_gdb, layer_ids = get_user_inputs()
-        
-        # Verify service is accessible
-        if not verify_service_url(service_url):
-            print("\n✗ Cannot proceed - service is not accessible")
-            return
-        
-        # Confirm with user
-        print(f"\n{'='*70}")
-        print("CONFIGURATION SUMMARY")
-        print(f"{'='*70}")
-        print(f"Service URL: {service_url}")
-        print(f"Output GDB: {output_gdb}")
-        if layer_ids:
-            print(f"Layer IDs: {', '.join(map(str, layer_ids))}")
-        else:
-            print("Extracting: All layers")
-        print(f"{'='*70}")
-        
-        proceed = input("\nProceed with extraction? (yes/no): ").strip().lower()
-        if proceed not in ['yes', 'y']:
-            print("Extraction cancelled by user.")
-            return
-        
-        # Start extraction
-        print(f"\n{'='*70}")
-        print("STARTING EXTRACTION...")
-        print(f"{'='*70}")
-        
-        extract_all_layers(service_url, output_gdb, layer_ids)
-        
+        print("=" * 70)
+        print("ArcGIS REST Service Data Extractor")
+        print("Fork by CMO, City of Saint Paul, MN")        
+        print("Original by Christopher Pickett - 10-20-2025")
+        print("=" * 70)
+        settings = ('', '', None, WHERE_CLAUSE, BATCH_SIZE, EXISTING_OUTPUT)
+        while True:
+            # Get user inputs
+            service_url, output_gdb, layer_ids, where, batch_size, existing, service_info = get_user_inputs(*settings)
+            settings = (service_url, output_gdb, layer_ids, where, batch_size, existing)
+            # Confirm with user
+            print(f"\n{'='*70}")
+            print("CONFIGURATION SUMMARY")
+            print(f"{'='*70}")
+            print(f"Service URL: {service_url}")
+            print(f"Output GDB: {output_gdb}")
+            if layer_ids:
+                print(f"Layer IDs: {', '.join(map(str, layer_ids))}")
+            else:
+                print("Extracting: All layers")
+            print(f"SQL WHERE clause: {where}")
+            print(f"Batch size: {batch_size}")
+            print(f"Existing feature classes: {existing}")
+            print(f"Output CRS: {OUTPUT_WKID or 'Native layer CRS'}")
+            print(f"{'='*70}")
+
+            proceed = input("\nProceed with extraction? (yes/no): ").strip().lower()
+            if proceed in ['yes', 'y']:
+                # Start extraction
+                print(f"\n{'='*70}")
+                print("STARTING EXTRACTION...")
+                print(f"{'='*70}")
+                extract_all_layers(*settings, service_info=service_info)
+            else:
+                print("Extraction cancelled by user.")
+            if input("\nChange settings or run another extraction? (yes/no): ").strip().lower() not in ('yes', 'y'):
+                break
     except KeyboardInterrupt:
         print("\n\nExtraction cancelled by user (Ctrl+C)")
     except Exception as e:
@@ -439,4 +495,23 @@ def main():
 # Run the script
 if __name__ == "__main__":
     main()
-"""
+
+# MIT License
+# Original author: Christopher Pickett
+# Modified to support additional service types and extraction settings.
+# https://github.com/cpickett101/arcgis-rest-extractor
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
