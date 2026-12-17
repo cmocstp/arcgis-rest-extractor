@@ -155,3 +155,8 @@ MIT License. See the original repository for the license.
 - Original author: Christopher Pickett (October 20, 2025).
 - Fork: CMO, City of Saint Paul, MN.
 - Original repository: https://github.com/cpickett101/arcgis-rest-extractor
+
+<p align="center">
+  <img src="(images/Logo_for_Saint_Paul,_MN.png)" alt="Alt text" width="300" height="200">
+</p>
+
