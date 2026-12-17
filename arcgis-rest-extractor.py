@@ -1,5 +1,4 @@
 """
-
 ArcGIS REST Services Extractor
 
 Based on Christopher Pickett's arcgis-rest-extractor (2025): https://github.com/cpickett101/arcgis-rest-extractor
@@ -11,7 +10,6 @@ CMO - City of St. Paul (2026)
 
 """
 Goals
-
 1. native crs support and crs verification
 2. FeatureServer support
 3. Display available layers
@@ -19,7 +17,6 @@ Goals
 5. Implement in-session change of service URLs and output directories
 6. Configurable SQL filtering, batch size
 7. Allow user to skip or use unique names for feature classes..?
-
 """
 
 import arcpy
@@ -28,7 +25,7 @@ import json
 import os
 import tempfile
 import time
-# import re
+import re
 # from urllib.parse import urlsplit, urlunsplit
 # DONT NEED 'EM
 
@@ -56,8 +53,8 @@ def get_user_inputs(service_url="", output_gdb="", layer_ids=None,
         service_info = verify_service_url(service_url)
         if service_info is not None:
             break
-        if service_url != previous_url:
-            layer_ids = None
+    if service_url != previous_url:
+        layer_ids = None
 
     # Get output geodatabase path
     print("\nEnter the output file geodatabase path:")
@@ -193,6 +190,50 @@ def spatial_reference(sr):
     return result
 
 
+def crs_definition(sr):
+    """Return WKT without storage settings or the CRS display name."""
+    wkt = sr.exportToString().split(';', 1)[0].strip()
+    # The outer name may differ even when the datum and projection are identical.
+    return re.sub(r'^([A-Z][A-Z0-9_]*\s*\[\s*)"(?:""|[^"])*"',
+                  r'\1"CRS"', wkt, count=1, flags=re.IGNORECASE)
+
+
+def same_crs(a, b):
+    """Compare CRS definitions without geodatabase precision settings."""
+    if a.name == 'Unknown' or b.name == 'Unknown':
+        return False
+    if a == b:
+        return True
+
+    # ArcPy appends storage parameters after the WKT definition.
+    a_wkt = a.exportToString().split(';', 1)[0].strip()
+    b_wkt = b.exportToString().split(';', 1)[0].strip()
+    if a_wkt == b_wkt and a_wkt:
+        return True
+    if a_wkt and b_wkt and crs_definition(a) == crs_definition(b):
+        return True
+
+    # A matching registered WKID is sufficient if the vertical CRS also matches(?)
+    if a.factoryCode > 0 and a.factoryCode == b.factoryCode:
+        av, bv = a.VCS, b.VCS
+        if av is None and bv is None:
+            return True
+        if av is not None and bv is not None:
+            if av.factoryCode > 0 and av.factoryCode == bv.factoryCode:
+                return True
+
+    # Let Arcpy compare the definitions with default precision settings
+    return (arcpy.SpatialReference(text=a_wkt)
+            == arcpy.SpatialReference(text=b_wkt))
+
+
+def crs_label(sr):
+    """Include horizontal and vertical WKIDs in mismatch messages."""
+    vcs = sr.VCS
+    vertical = f"{vcs.name} (WKID: {vcs.factoryCode})" if vcs is not None else "None"
+    return f"{sr.name} (WKID: {sr.factoryCode}, VCS: {vertical})"
+
+
 def fetch_feature_batches(session, query_url, object_ids, oid_field, out_sr=None):
     """Yield complete batches. Split truncated responses instead of losing rows."""
     params = {
@@ -206,7 +247,7 @@ def fetch_feature_batches(session, query_url, object_ids, oid_field, out_sr=None
     data = request_json(session, query_url, params, post=True)
     features = data.get('features')
     if not isinstance(features, list):
-        raise RuntimeError('Query response did not contain a feature list.')
+        raise RuntimeError('Query response did not contain a feature list!')
     returned_ids = [feature.get('attributes', {}).get(oid_field)
                     for feature in features]
     expected = set(object_ids)
@@ -231,7 +272,6 @@ def fetch_feature_batches(session, query_url, object_ids, oid_field, out_sr=None
 
 def extract_layer_data(service_url, layer_id, output_fc, where=WHERE_CLAUSE, batch_size=BATCH_SIZE):
     """Download every ID in a layer, then convert one complete Esri JSON file.
-
     IDs are captured at the start. Geometry batches are streamed to disk rather
     than retained in memory. A changing source is not a transactional snapshot.
     No final output is written until every captured ID has been downloaded.
@@ -251,6 +291,20 @@ def extract_layer_data(service_url, layer_id, output_fc, where=WHERE_CLAUSE, bat
                          or (layer_info.get('extent') or {}).get('spatialReference'))
             out_sr = {'wkid': OUTPUT_WKID} if OUTPUT_WKID else source_sr
             expected_sr = spatial_reference(out_sr) if out_sr else None
+            # Use the published WKID only if it matches the native CRS.
+            published_sr = (layer_info.get('spatialReference')
+                            or (layer_info.get('extent') or {}).get('spatialReference'))
+            if (OUTPUT_WKID is None and expected_sr is not None and published_sr
+                    and (published_sr.get('latestWkid') or published_sr.get('wkid'))):
+                try:
+                    published = spatial_reference(published_sr)
+                except Exception:
+                    published = None
+                if published is not None and same_crs(expected_sr, published):
+                    out_sr = published_sr
+                    expected_sr = published
+            if expected_sr is not None:
+                print(f"  Requested CRS: {crs_label(expected_sr)}")
             if not OUTPUT_WKID and not layer_info.get('sourceSpatialReference'):
                 print("  Source CRS not advertised. Using the published layer or service CRS.")
             query_url = f"{layer_url}/query"
@@ -289,8 +343,8 @@ def extract_layer_data(service_url, layer_id, output_fc, where=WHERE_CLAUSE, bat
                         response_sr = spatial_reference(data.get('spatialReference') or {})
                         if expected_sr is None:
                             expected_sr = response_sr
-                        if response_sr != expected_sr:
-                            raise RuntimeError(f'CRS mismatch: expected {expected_sr.name}, got {response_sr.name}.')
+                        if not same_crs(response_sr, expected_sr):
+                            raise RuntimeError(f'CRS mismatch: expected {crs_label(expected_sr)}, got {crs_label(response_sr)}.')
                         if completed == 0:
                             header = {key: value for key, value in data.items()
                                       if key not in ('features', 'exceededTransferLimit')}
@@ -316,8 +370,10 @@ def extract_layer_data(service_url, layer_id, output_fc, where=WHERE_CLAUSE, bat
             if count != total:
                 raise RuntimeError(f'Output count mismatch: {count:,} / {total:,}.')
             actual_sr = arcpy.Describe(staging_fc).spatialReference
-            if actual_sr != expected_sr:
-                raise RuntimeError(f'Output CRS mismatch: expected {expected_sr.name}, got {actual_sr.name}.')
+            if not same_crs(actual_sr, expected_sr):
+                print(f"  Expected CRS WKT: {expected_sr.exportToString().split(';', 1)[0]}")
+                print(f"  Output CRS WKT: {actual_sr.exportToString().split(';', 1)[0]}")
+                raise RuntimeError(f'Output CRS mismatch: expected {crs_label(expected_sr)}, got {crs_label(actual_sr)}.')
             # Rename within the same geodatabase instead of copying the features.
             arcpy.management.Rename(staging_fc, output_fc, 'FeatureClass')
         final_count = count
